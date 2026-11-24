@@ -8,6 +8,13 @@ the rules in [Versioning](https://veloresearch.github.io/kinetic/versioning.html
 
 ### Models
 
+- DSpark drafters in llama.cpp's layout (architecture `dflash` with a
+  fusion layer, a Markov bias, an optional reduced vocabulary and
+  confidence head), such as the `LFM3-1.7B-DSpark-GGUF` files: on the CPU,
+  through `--model-draft` (`-md`), as one more RAD-1 source. Its drafts
+  match llama.cpp's for 807 of 819 tokens on LFM3-1.7B, the rest down to
+  Q8 rounding. It runs on the CPU only for now: `--model-draft` with
+  any other device is an error.
 - Microsoft Phi-3 Mini 4K Instruct (`phi3`) on the CPU, tested with
   Microsoft's Q4_K_M GGUF. The 128K variant is not supported.
 
