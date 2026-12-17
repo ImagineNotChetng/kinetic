@@ -7,6 +7,12 @@ use kinetic_quant::{dequantize, Matrix};
 use crate::blocks::{Activation, Experts, SwiGlu};
 use crate::LoadError;
 
+/// The layer a tensor's name puts it in, `blk.<n>.`, if any.
+#[cfg_attr(not(any(feature = "cuda", feature = "vulkan")), allow(dead_code))]
+pub(crate) fn block_of(tensor: &str) -> Option<usize> {
+    tensor.strip_prefix("blk.")?.split('.').next()?.parse().ok()
+}
+
 /// Typed access to the tensors and hyperparameters of a model file.
 pub(crate) struct Loader<'a> {
     file: &'a dyn TensorSource,
@@ -126,6 +132,44 @@ impl<'a> Loader<'a> {
         Ok(Matrix::new(t.ty, self.file.tensor_data(t), rows, cols))
     }
 
+    /// A 2-D weight that stores several projections of the same input one
+    /// after another, as one matrix of `rows[i]` outputs each.
+    pub fn split_rows<const N: usize>(
+        &self,
+        name: &str,
+        cols: usize,
+        rows: [usize; N],
+    ) -> Result<[Matrix<'a>; N], LoadError> {
+        let m = self.matrix(name, cols, rows.iter().sum())?;
+        let mut at = 0;
+        Ok(rows.map(|n| {
+            at += n;
+            m.rows(at - n..at)
+        }))
+    }
+
+    /// Projections a file stores either joined in `fused`, as
+    /// [`Loader::split_rows`] reads them, or each in its own tensor of
+    /// `parts`, with the names of the tensors read.
+    pub fn fused_or_split<const N: usize>(
+        &self,
+        fused: &str,
+        parts: [&str; N],
+        cols: usize,
+        rows: [usize; N],
+    ) -> Result<(Vec<String>, [Matrix<'a>; N]), LoadError> {
+        if self.header().tensor(fused).is_some() {
+            return Ok((vec![fused.into()], self.split_rows(fused, cols, rows)?));
+        }
+        let matrices: Vec<Matrix<'a>> = parts
+            .iter()
+            .zip(rows)
+            .map(|(name, n)| self.matrix(name, cols, n))
+            .collect::<Result<_, _>>()?;
+        let matrices = matrices.try_into().expect("one matrix per part");
+        Ok((parts.map(String::from).into(), matrices))
+    }
+
     /// A 3-D weight of `count` matrices with `cols` inputs and `rows`
     /// outputs each.
     pub fn experts(
@@ -218,7 +262,7 @@ impl<'a> Loader<'a> {
 mod tests {
     use kinetic_gguf::{Gguf, TensorInfo, TensorSource, TensorType, Value};
 
-    use super::Loader;
+    use super::{block_of, Loader};
 
     struct Header(Gguf);
 
@@ -286,5 +330,12 @@ mod tests {
             let err = Loader::new(&scaled).refuse_weight_scales().unwrap_err();
             assert!(err.0.contains(name), "{}", err.0);
         }
+    }
+
+    #[test]
+    fn layer_tensors_name_their_block() {
+        assert_eq!(block_of("blk.12.ffn_up_exps.weight"), Some(12));
+        assert_eq!(block_of("token_embd.weight"), None);
+        assert_eq!(block_of("blk.x.attn_q.weight"), None);
     }
 }

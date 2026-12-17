@@ -16,7 +16,7 @@ kinetic <COMMAND> [OPTIONS] [MODEL] ...
 | [`doctor`](#doctor) | checks the CPU, memory, GPUs, drivers and disk, and says what to fix |
 | [`fit`](#fit) | shows where each model would run and roughly how fast |
 | [`verify`](#verify) | checks every hash of a `.ktc` file and reports its signature |
-| [`verify-receipt`](#verify-receipt) | reruns the request a receipt records and checks every output token |
+| [`verify-receipt`](#verify-receipt) | checks every output token a receipt records, in one pass |
 | [`quantize`](#quantize) | writes a GGUF model in another type, as `llama-quantize` does |
 | [`perplexity`](#perplexity) | measures perplexity and KL divergence over a text file, as `llama-perplexity` does |
 | [`update`](#update) | installs the newest release in place of this one |
@@ -32,9 +32,10 @@ lists its keys.
 
 | Tile | Opens |
 |---|---|
+| Console | the model list, then [serve](#serve) on the first free port from 8080 with the [console](server.md#console) open in the browser; `o` opens it again while the model is served |
 | Chat | the model list, then a [chat](#chat) with the model picked |
 | Models | the model list, then what to do with the model: chat, serve it to apps, benchmark it, or show what the file holds |
-| API | the model list, then [serve](#serve) on the first free port from 8080, with the address to paste into OpenCode, Open WebUI or any app that takes an OpenAI base URL |
+| API | the model list, then [serve](#serve) on the first free port from 8080, with the address to paste into OpenCode, Open WebUI or any app that takes an OpenAI base URL and the console's address; `o` opens the console in the browser |
 | Benchmark | the model list, then [bench](#bench) |
 | Doctor | [doctor](#doctor) |
 | Settings | the settings below |
@@ -116,6 +117,16 @@ kinetic run model.gguf "Name three rivers." --temp 0.8 --receipt answer.json
 kinetic verify-receipt answer.json
 ```
 
+`--image FILE` puts an image before the prompt's text and `--audio FILE` a
+WAV file, after the images; repeat either for more. The model needs its
+projector, stored with it or given with `--mmproj FILE`. A receipt does
+not record images or sound, so they do not go together.
+
+```sh
+kinetic run LFM3-VL-2B-Q4_K_M.gguf --mmproj mmproj-LFM3-VL-2B-Q8_0.gguf --image photo.png "What is in this picture?"
+kinetic run LFM3-Omni-2B-Q4_K_M.gguf --mmproj mmproj-LFM3-Omni-2B-Q8_0.gguf --audio speech.wav "Transcribe this."
+```
+
 ### Generation options
 
 `run` and `chat` take these:
@@ -162,6 +173,8 @@ seeded answer is the same for the same seed.
 | `--split-mode <layer\|row>` | how `--gpus` divides the model: `layer` gives each GPU a run of whole layers, `row` (or `tensor`) splits every layer over two GPUs, faster but with slightly different results [default: layer]; see [Devices](devices.md#every-layer-over-two-gpus) |
 | `--cache-dir <DIR>` | where Warm Start keeps prompt states [default: `kinetic/warm` in the user's cache directory] |
 | `--no-prompt-cache` | run every prompt from its first token; same as `--off warm-start` |
+| `--cache-memory <GIB>` | memory for states of earlier prompts; a state that does not fit is resumed from disk [default: an eighth of the RAM, from 1 to 8, or 1 when the model file and that eighth do not fit in the RAM] |
+| `--cache-disk <GIB>` | disk space for states of earlier prompts [default: four times `--cache-memory` or its default, whichever is larger, but at most a quarter of the space free beside the cache's own files, or 2 when that is unknown] |
 | `--cache-spacing <N>` | tokens between the states Warm Start keeps inside a prompt on models with recurrent layers, a multiple of 32 up to 8192; closer resumes more prompts and takes more memory, and a GPU rounds it up to its prompt batch [default: 256] |
 | `--off <LIST>` | turn speed technologies off, comma-separated: `rad1`, `warm-start`, `zero-wait`, `shortlist`, `torque`, `convoy`; `coopmat` runs Vulkan prompts without the matrix units, as decoding does |
 | `--cache-type-k <f16\|q8_0>`, `--cache-type-v <f16\|q8_0>` | how the CUDA cache stores keys and values; `q8_0` takes about half the memory but changes outputs [default: f16]; see [Devices](devices.md#memory) |
@@ -175,6 +188,7 @@ seeded answer is the same for the same seed.
 | `--chat-template-file <FILE>` | Jinja chat template to use instead of the model's own |
 | `--lora <FILE>[,<FILE>...]` | LoRA adapters in llama.cpp's GGUF format, merged into the weights at load |
 | `--lora-scaled <FILE>:<SCALE>[,...]` | the same with scales; `--lora-scaled FILE SCALE`, as older llama.cpp builds took it, works too |
+| `--model-draft <FILE>`, `-md` | a drafter published for the model, such as a DFlash2 GGUF, that RAD-1 drafts with beside its own sources [default: none on a GPU, where it takes memory from the expert cache; with `--device cpu`, a file beside the model whose name contains `dflash2`] |
 
 Without `-c` and `--gpu-layers`, a context whose cache would not fit next to
 the model on the CUDA GPU shrinks to the largest that does, a multiple of 1024
@@ -223,6 +237,7 @@ words are processed. Ctrl+C stops an answer, and the conversation goes on.
 | `/seed N` | makes answers repeatable; `/seed` alone picks a fresh seed each time |
 | `/sampling` | shows the sampling settings |
 | `/image PATH` | attaches an image to the next message; `/image` alone takes the image on the clipboard |
+| `/audio PATH` | attaches a WAV file to the next message, for models whose projector hears sound |
 | `/receipt [FILE]` | writes the [receipt](receipts.md) of the last answer to FILE, or prints it |
 | `/help` | lists the commands |
 | `/exit`, `/quit` | quits, as Ctrl+D does |
@@ -252,10 +267,11 @@ kinetic serve Qwen3.5-4B-Q4_K_M.gguf --mmproj Qwen3.5-4B-mmproj-F16.gguf
 | `--host <ADDR>` | address to listen on [default: 127.0.0.1] |
 | `--port <PORT>` | port [default: 8080, or 11434 with `--ollama`] |
 | `--ollama` | listen on Ollama's port, so apps made for Ollama work unchanged |
-| `--mmproj <FILE>` | vision projector of a multimodal model, so requests may carry images |
-| `--parallel <N>` | requests answered at once, sharing each pass over the weights (llama.cpp's `-np`) [default: as many as half the free memory holds at full context, up to 4]; see [Server](server.md) |
+| `--mmproj <FILE>` | projector of a multimodal model, so requests may carry images, and sound when it has an audio tower |
+| `--parallel <N>` | requests answered at once, sharing each pass over the weights (llama.cpp's `-np`) [CPU default: as many as half the free memory holds at full context, up to 4]; see [Server](server.md) |
 | `--alias <NAME>` | model name the API reports [default: the file's name] |
 | `--api-key <KEY>` | require `Authorization: Bearer <KEY>` (or `X-Api-Key: <KEY>`) on every route but `/health`; others get 401 |
+| `--open` | open the [console](server.md#console) in the default browser once the server is listening |
 
 and the [runtime options](#runtime-options). The start-up line names the
 model, the device and the address:
@@ -270,8 +286,8 @@ model gets the chat and completion endpoints, an embedding model the
 embeddings endpoint and a reranker the rerank endpoint; see the
 [server API](server.md). Embedding and reranking models run on the CPU.
 
-Warm Start keeps the states of earlier prompts in memory (up to 1 GiB) and
-under `--cache-dir` (up to 2 GiB, least recently used out first), so a
+Warm Start keeps the states of earlier prompts in memory (`--cache-memory`)
+and under `--cache-dir` (`--cache-disk`, least recently used out first), so a
 prompt that starts like an earlier one, even from before a restart, only
 runs its new tokens. It works on the CPU and on the GPU, resumes only when
 that is faster than recomputing, and gives exactly the answer a cold run
@@ -279,6 +295,11 @@ gives.
 
 Any `--host` other than a loopback address makes the server reachable by
 other computers, which Kinetic warns about; pair it with `--api-key`.
+
+`--open` and the home screen's `o` open a browser only at a desktop: never
+over SSH (`SSH_CONNECTION` or `SSH_TTY` set), on Linux without `DISPLAY` or
+`WAYLAND_DISPLAY`, or with output redirected. There the console's address is
+printed instead.
 
 ## bench
 
@@ -296,7 +317,7 @@ kinetic bench model.gguf --device cpu -t 6 -r 5 --json
 | `--split-mode <layer\|row>` | how `--gpus` divides the model, as for `run` |
 | `--json` | print the results as one JSON object |
 | `--compare [LLAMA_BENCH]` | also run llama.cpp on the same file and print a card with both; see [bench --compare](#bench---compare) |
-| `-d`, `--depth <N>` | tokens already in the context when the generation test starts, as llama-bench's `-d`; the test is then reported as `tg128 @ d<N>` [default: 0] |
+| `-d`, `--depth <N>` | tokens already in the context when the generation test starts, as llama-bench's `-d`; the test is then reported as `tg128 @ d<N>` [default: 0]; cannot be used with `--compare` |
 | `--off <LIST>` | turn speed technologies off, as for `run`; bench measures RAD-1 (the edit tests), Shortlist and Torque |
 
 Four tests, each the best of `-r` runs:
@@ -395,22 +416,41 @@ whether it is signed. Exits with 1 when any hash does not match.
 ```sh
 kinetic verify-receipt answer.json
 kinetic verify-receipt answer.json --model other/path/model.gguf --device cpu
+kinetic verify-receipt answer.json --rerun
+kinetic verify-receipt answer.json --any-device --tolerance 0.05
 ```
 
 Checks a [receipt](receipts.md): the token hashes and, if it is signed, the
 signature; then the model file's BLAKE3 (from a cache, so a large file is
-hashed once); then reruns the recorded prompt tokens with the recorded
-settings, alone, with drafting, the prompt cache, Zero Wait and Convoy off.
+hashed once); then the output, alone, with the prompt cache, Zero Wait and
+Convoy off. The recorded prompt runs as a request's does and the recorded
+output goes in as drafts, as many tokens a pass as RAD-1 verifies, with the
+receipt's sampler replayed over each row; this gives the same verdict as a
+rerun in a fraction of the time ([In one pass](receipts.md#in-one-pass)).
 It prints `identical` or the first output token that differs, with the
-reason when the build, the device class or a load setting differs. The
-rerun goes to the receipt's device unless `--device` says otherwise; `-t`
-sets the CPU threads. Exits with 1 when anything does not match.
+reason when the build, the device class or a load setting differs.
+
+On another device class, where bits differ, each token is judged by margin
+instead and the check prints `consistent` with any near ties, or
+`inconsistent` at the first token past the tolerance
+([Across devices](receipts.md#across-devices)).
+
+| Option | Does |
+|---|---|
+| `-m`, `--model <MODEL>` | the model file, when it is not at the receipt's path |
+| `--device <DEVICE>` | where to check; the receipt's device by default |
+| `-t`, `--threads <N>` | CPU threads |
+| `--rerun` | rerun the request token by token with drafting off instead |
+| `--any-device` | judge by margin even on the receipt's device class |
+| `--tolerance <NATS>` | how far apart each logit may be across devices; 0.5 by default |
+
+Exits with 1 when anything does not match.
 
 ```text
 receipt:   LFM3-1.7B-Q4_K_M.gguf, 15 prompt and 18 output tokens, seed 42, made on cpu-x86_64-avx2 by Kinetic 0.1.0 (build 378534cb64f30a15)
 signature: valid, public key 8e79e51c11472a6cffd70635753a7cce14c4335e1f18435459c3ebb35b3f720b
 model:     LFM3-1.7B-Q4_K_M.gguf matches (BLAKE3 f4240740be2392a2)
-rerun:     identical, 18 of 18 output tokens on cpu-x86_64-avx2 (BLAKE3 7bd0632303b6fcbd)
+one pass:  identical, 18 of 18 output tokens on cpu-x86_64-avx2 (BLAKE3 7bd0632303b6fcbd)
 ```
 
 ## quantize
